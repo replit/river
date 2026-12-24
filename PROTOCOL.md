@@ -109,9 +109,11 @@ interface TransportMessage<Payload> {
 
   // each client/server has its own unique id
   // who we are
-  from: string;
+  // (omitted outside the handshake once compact routing is negotiated)
+  from?: string;
   // who we are sending to
-  to: string;
+  // (omitted outside the handshake once compact routing is negotiated)
+  to?: string;
 
   // the service and procedure to route to
   serviceName?: string;
@@ -237,6 +239,9 @@ interface ControlHandshakeRequest {
     nextSentSeq: number; // integer
   };
   metadata?: unknown;
+  // optional capabilities the client supports, see 'Handshake capabilities'.
+  // unknown entries MUST be ignored
+  capabilities?: string[];
 }
 
 interface ControlHandshakeResponse {
@@ -245,6 +250,8 @@ interface ControlHandshakeResponse {
     | {
         ok: true;
         sessionId: string;
+        // the subset of the client's capabilities the server agreed to
+        capabilities?: string[];
       }
     | {
         ok: false;
@@ -344,6 +351,7 @@ When a message is received, it MUST be validated before being processed.
 - Have an existing session for the transport `clientId` in the `from` field (see the 'Transports, Sessions, and Connections' heading for more information on sessions and transports).
 - The `from` field MUST match the authenticated peer of the session/connection that delivered the message (the identity established at handshake). A message whose `from` names a different client is a protocol violation — it MUST NOT be processed, and the delivering connection MUST be torn down. Without this check a connected client could spoof `from` to act as another client (using that client's metadata/identity).
 - The `to` field of the message MUST match the transport's `clientId`.
+- If `from` or `to` is absent (see 'Handshake capabilities'), it is taken to be the session's peer or the transport's own `clientId` respectively. A receiver MUST accept absent routing fields on non-handshake messages regardless of what was negotiated, and MUST still reject a present `from` that does not match the session's peer.
 - Have the expected `seq` number (see the 'Handling Transparent Reconnections' heading for more information on seq/ack).
 - Is not an explicit heartbeat (i.e. the `AckBit` is not set).
 - Either side can initiate a close by sending a message with a `StreamClosedBit`
@@ -628,6 +636,14 @@ The server will send an error response if either:
   - server is in the future (`server.seq > client.nextExpectedSeq`)
 
 When the client receives a status with `ok: false`, it should consider the handshake failed and close the connection.
+
+Handshake messages MUST always carry both `from` and `to`; one missing either is malformed.
+
+#### Handshake capabilities
+
+The handshake request and successful response can carry an optional `capabilities` list for features that don't warrant a protocol version bump. The client lists the capabilities it supports; the server echoes back the ones it agrees to use for this connection. A peer that doesn't know about a capability (or about `capabilities` at all) ignores it, so mixed versions interoperate. Capabilities are negotiated on every handshake, including transparent reconnects, because the peer on the other end of a new connection may be a different build.
+
+- `compactRouting`: after the handshake, messages omit `from` and `to`, since the handshake already established both ends of the session. A side only omits them when the capability was negotiated on the current connection. Messages buffered while a previous connection had it negotiated MUST be re-encoded with `from` and `to` (keeping their `id`, `seq` and `ack`) before being retransmitted over a connection that did not.
 
 ### Re-handshaking (live credential refresh)
 

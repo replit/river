@@ -2,6 +2,7 @@ import type { Static } from 'typebox';
 import { Connection } from '../connection';
 import {
   HandshakeErrorResponseCodes,
+  isFullyRoutedMessage,
   OpaqueTransportMessage,
   TransportMessage,
 } from '../message';
@@ -67,6 +68,17 @@ export class SessionWaitingForHandshake<
     if (!parsedMsgRes.ok) {
       this.listeners.onInvalidHandshake(
         `could not parse handshake message: ${parsedMsgRes.reason}`,
+        'MALFORMED_HANDSHAKE',
+      );
+
+      return;
+    }
+
+    // the handshake is what establishes who the peers are, so it must always
+    // carry both routing fields regardless of negotiated capabilities
+    if (!isFullyRoutedMessage(parsedMsgRes.value)) {
+      this.listeners.onInvalidHandshake(
+        `handshake message is missing 'from' or 'to'`,
         'MALFORMED_HANDSHAKE',
       );
 

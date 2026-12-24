@@ -4,7 +4,7 @@ import {
   decode as msgpackDecode,
   encode as msgpackEncode,
 } from '@msgpack/msgpack';
-import type { OpaqueTransportMessage } from '../transport/message';
+import type { WireTransportMessage } from '../transport/message';
 import { Codec } from '../codec/types';
 import { TransportEnvelopeSchema } from './gen/transport_pb';
 
@@ -41,13 +41,14 @@ export const ProtoCodec: Codec = {
   },
 };
 
-function coerceTransportMessage(obj: object): OpaqueTransportMessage {
-  const candidate = obj as Partial<OpaqueTransportMessage>;
+function coerceTransportMessage(obj: object): WireTransportMessage {
+  const candidate = obj as Partial<WireTransportMessage>;
 
   if (
     typeof candidate.id !== 'string' ||
-    typeof candidate.from !== 'string' ||
-    typeof candidate.to !== 'string' ||
+    // `from`/`to` are omitted under compact routing
+    (candidate.from !== undefined && typeof candidate.from !== 'string') ||
+    (candidate.to !== undefined && typeof candidate.to !== 'string') ||
     typeof candidate.seq !== 'number' ||
     typeof candidate.ack !== 'number' ||
     typeof candidate.streamId !== 'string' ||
@@ -57,16 +58,17 @@ function coerceTransportMessage(obj: object): OpaqueTransportMessage {
     throw new Error('ProtoCodec expects an opaque transport message');
   }
 
-  return candidate as OpaqueTransportMessage;
+  return candidate as WireTransportMessage;
 }
 
 function toEnvelopeInit(
-  message: OpaqueTransportMessage,
+  message: WireTransportMessage,
 ): MessageInitShape<typeof TransportEnvelopeSchema> {
   return {
     id: message.id,
-    from: message.from,
-    to: message.to,
+    // proto3 doesn't put empty strings on the wire, so omitted routing is free
+    from: message.from ?? '',
+    to: message.to ?? '',
     seq: message.seq,
     ack: message.ack,
     streamId: message.streamId,
@@ -88,16 +90,17 @@ function toEnvelopeInit(
 
 function fromEnvelope(
   envelope: MessageShape<typeof TransportEnvelopeSchema>,
-): OpaqueTransportMessage {
+): WireTransportMessage {
   return {
     id: envelope.id,
-    from: envelope.from,
-    to: envelope.to,
     seq: envelope.seq,
     ack: envelope.ack,
     streamId: envelope.streamId,
     controlFlags: envelope.controlFlags,
     payload: decodePayloadKind(envelope),
+    // client ids are never empty, so an empty string means compact routing
+    ...(envelope.from === '' ? {} : { from: envelope.from }),
+    ...(envelope.to === '' ? {} : { to: envelope.to }),
     ...(envelope.serviceName === ''
       ? {}
       : { serviceName: envelope.serviceName }),

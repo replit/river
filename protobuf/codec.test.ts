@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'vitest';
-import type { OpaqueTransportMessage } from '../transport/message';
+import type {
+  OpaqueTransportMessage,
+  WireTransportMessage,
+} from '../transport/message';
 import { ProtoCodec } from './codec';
 
 describe('ProtoCodec', () => {
@@ -23,6 +26,24 @@ describe('ProtoCodec', () => {
 
     expect(ProtoCodec.fromBuffer(ProtoCodec.toBuffer(message))).toStrictEqual(
       message,
+    );
+  });
+
+  test('roundtrips compact envelopes without from/to', () => {
+    const message: WireTransportMessage = {
+      id: 'message-3',
+      seq: 1,
+      ack: 2,
+      streamId: 'stream-3',
+      controlFlags: 0,
+      payload: new Uint8Array([1, 2, 3, 4]),
+    };
+
+    const encoded = ProtoCodec.toBuffer(message);
+    expect(ProtoCodec.fromBuffer(encoded)).toStrictEqual(message);
+    expect(encoded.byteLength).toBeLessThan(
+      ProtoCodec.toBuffer({ ...message, from: 'client', to: 'server' })
+        .byteLength,
     );
   });
 

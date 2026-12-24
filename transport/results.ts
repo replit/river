@@ -1,4 +1,4 @@
-import { EncodedTransportMessage, OpaqueTransportMessage } from './message';
+import { EncodedTransportMessage, WireTransportMessage } from './message';
 
 // internal use only, not to be used in public API
 type SessionApiResult<T> =
@@ -15,4 +15,4 @@ export type SendResult = SessionApiResult<string>;
 export type SendBufferResult = SessionApiResult<undefined>;
 export type EncodeResult = SessionApiResult<EncodedTransportMessage>;
 export type SerializeResult = SessionApiResult<Uint8Array>;
-export type DeserializeResult = SessionApiResult<OpaqueTransportMessage>;
+export type DeserializeResult = SessionApiResult<WireTransportMessage>;

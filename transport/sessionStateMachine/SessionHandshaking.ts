@@ -4,6 +4,7 @@ import {
   OpaqueTransportMessage,
   TransportMessage,
   HandshakeErrorResponseCodes,
+  isFullyRoutedMessage,
 } from '../message';
 import {
   IdentifiedSessionWithGracePeriod,
@@ -72,6 +73,17 @@ export class SessionHandshaking<
     if (!parsedMsgRes.ok) {
       this.listeners.onInvalidHandshake(
         `could not parse handshake message: ${parsedMsgRes.reason}`,
+        'MALFORMED_HANDSHAKE',
+      );
+
+      return;
+    }
+
+    // the handshake is what establishes who the peers are, so it must always
+    // carry both routing fields regardless of negotiated capabilities
+    if (!isFullyRoutedMessage(parsedMsgRes.value)) {
+      this.listeners.onInvalidHandshake(
+        `handshake message is missing 'from' or 'to'`,
         'MALFORMED_HANDSHAKE',
       );
 

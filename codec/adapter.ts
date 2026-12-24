@@ -5,16 +5,17 @@ import { Compile } from 'typebox/compile';
 import {
   type OpaqueTransportMessage,
   OpaqueTransportMessageSchema,
+  type WireTransportMessage,
 } from '../transport/message';
 import { Codec } from './types';
 import { DeserializeResult, SerializeResult } from '../transport/results';
 import { coerceErrorString } from '../transport/stringifyError';
 
-function interpretedCheck(msg: unknown): msg is OpaqueTransportMessage {
+function interpretedCheck(msg: unknown): msg is WireTransportMessage {
   return Value.Check(OpaqueTransportMessageSchema, msg);
 }
 
-type MessageCheck = (msg: unknown) => msg is OpaqueTransportMessage;
+type MessageCheck = (msg: unknown) => msg is WireTransportMessage;
 
 let compiled: MessageCheck | null | undefined;
 
@@ -28,7 +29,7 @@ function compiledCheck(): MessageCheck | null {
   if (compiled === undefined) {
     try {
       const validator = Compile(OpaqueTransportMessageSchema);
-      compiled = (msg: unknown): msg is OpaqueTransportMessage =>
+      compiled = (msg: unknown): msg is WireTransportMessage =>
         validator.Check(msg);
     } catch {
       compiled = null;
@@ -69,7 +70,9 @@ export class CodecMessageAdapter {
       interpretedCheck;
   }
 
-  toBuffer(msg: OpaqueTransportMessage): SerializeResult {
+  toBuffer(
+    msg: OpaqueTransportMessage | WireTransportMessage,
+  ): SerializeResult {
     try {
       return {
         ok: true,

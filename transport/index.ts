@@ -24,12 +24,14 @@ export {
 export {
   TransportMessageSchema,
   OpaqueTransportMessageSchema,
+  CompactRoutingCapability,
   isStreamOpen,
   isStreamClose,
 } from './message';
 export type {
   TransportMessage,
   OpaqueTransportMessage,
+  WireTransportMessage,
   TransportClientId,
 } from './message';
 export {
