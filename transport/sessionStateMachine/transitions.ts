@@ -67,6 +67,7 @@ function inheritSharedSession(
     tracer: session.tracer,
     protocolVersion: session.protocolVersion,
     codec: session.codec,
+    compactRouting: session.compactRouting,
   };
 }
 
@@ -230,8 +231,13 @@ export const SessionStateGraph = {
     HandshakingToConnected: <ConnType extends Connection>(
       oldSession: SessionHandshaking<ConnType>,
       listeners: SessionConnectedListeners,
+      // negotiated afresh on every handshake, see CompactRoutingCapability
+      compactRouting = false,
     ): SessionConnected<ConnType> => {
-      const carriedState = inheritSharedSession(oldSession);
+      const carriedState = {
+        ...inheritSharedSession(oldSession),
+        compactRouting,
+      };
       const conn = oldSession.conn;
       oldSession._handleStateExit();
 
@@ -261,6 +267,8 @@ export const SessionStateGraph = {
       propagationCtx: PropagationContext | undefined,
       listeners: SessionConnectedListeners,
       protocolVersion: ProtocolVersion,
+      // negotiated afresh on every handshake, see CompactRoutingCapability
+      compactRouting = false,
     ): SessionConnected<ConnType> => {
       const conn = pendingSession.conn;
       const { from, options } = pendingSession;
@@ -298,6 +306,7 @@ export const SessionStateGraph = {
         conn,
         listeners,
         ...carriedState,
+        compactRouting,
       });
 
       session.startHeartbeatWatchdog();

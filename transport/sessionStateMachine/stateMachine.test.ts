@@ -2224,3 +2224,219 @@ describe('send buffer backpressure', () => {
     await expect(waiter).resolves.toBeUndefined();
   });
 });
+
+describe('compact routing', () => {
+  function decodeSent(conn: MockConnection) {
+    return conn.send.mock.calls.map((call) => {
+      const [data] = call as unknown as [Uint8Array];
+
+      return testingSessionOptions.codec.fromBuffer(data) as Record<
+        string,
+        unknown
+      >;
+    });
+  }
+
+  async function createCompactSessionConnected() {
+    const sessionHandle = await createSessionHandshaking();
+    const listeners = createSessionConnectedListeners();
+    const session = SessionStateGraph.transition.HandshakingToConnected(
+      sessionHandle.session,
+      listeners,
+      true,
+    );
+
+    return { session, ...listeners };
+  }
+
+  test('defaults to fully routed messages', async () => {
+    const { session } = await createSessionConnected();
+    expect(session.compactRouting).toBe(false);
+
+    session.send(payloadToTransportMessage('hello'));
+    const [sent] = decodeSent(session.conn);
+    expect(sent).toMatchObject({ from: 'from', to: 'to' });
+    expect(session.sendBuffer[0].compactRouting).toBe(false);
+  });
+
+  test('omits from and to once negotiated', async () => {
+    const { session } = await createCompactSessionConnected();
+    expect(session.compactRouting).toBe(true);
+
+    session.send(payloadToTransportMessage('hello'));
+    const [sent] = decodeSent(session.conn);
+    expect(sent).not.toHaveProperty('from');
+    expect(sent).not.toHaveProperty('to');
+    expect(sent).toMatchObject({ seq: 0, payload: 'hello' });
+    expect(session.sendBuffer[0].compactRouting).toBe(true);
+
+    // smaller than the fully routed equivalent
+    const routed = testingSessionOptions.codec.toBuffer({
+      ...sent,
+      from: 'from',
+      to: 'to',
+    });
+    expect(session.sendBuffer[0].data.byteLength).toBeLessThan(
+      routed.byteLength,
+    );
+  });
+
+  test('fills in from and to on inbound compact messages', async () => {
+    const { session, onMessage, onInvalidMessage } =
+      await createSessionConnected();
+
+    session.conn.emitData(
+      testingSessionOptions.codec.toBuffer({
+        id: 'msgid',
+        seq: 0,
+        ack: 0,
+        ...payloadToTransportMessage('hello'),
+      }),
+    );
+
+    expect(onInvalidMessage).not.toHaveBeenCalled();
+    expect(onMessage).toHaveBeenCalledTimes(1);
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ from: 'to', to: 'from', payload: 'hello' }),
+    );
+  });
+
+  test('still rejects a spoofed from', async () => {
+    const { session, onMessage, onInvalidMessage } =
+      await createCompactSessionConnected();
+
+    session.conn.emitData(
+      testingSessionOptions.codec.toBuffer({
+        id: 'msgid',
+        from: 'someone-else',
+        seq: 0,
+        ack: 0,
+        ...payloadToTransportMessage('hello'),
+      }),
+    );
+
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onInvalidMessage).toHaveBeenCalledTimes(1);
+  });
+
+  async function reconnect(
+    session: SessionConnected<MockConnection>,
+    compactRouting: boolean,
+  ) {
+    const noConnection = SessionStateGraph.transition.ConnectedToNoConnection(
+      session,
+      createSessionNoConnectionListeners(),
+    );
+    // buffered while disconnected
+    noConnection.send(payloadToTransportMessage('while disconnected'));
+
+    const backingOff = SessionStateGraph.transition.NoConnectionToBackingOff(
+      noConnection,
+      0,
+      createSessionBackingOffListeners(),
+    );
+    const { pendingConn, connect } = getPendingMockConnection();
+    const connecting = SessionStateGraph.transition.BackingOffToConnecting(
+      backingOff,
+      pendingConn,
+      createSessionConnectingListeners(),
+    );
+    connect();
+    const conn = await connecting.connPromise;
+    const handshaking = SessionStateGraph.transition.ConnectingToHandshaking(
+      connecting,
+      conn,
+      createSessionHandshakingListeners(),
+    );
+    const listeners = createSessionConnectedListeners();
+    const reconnected = SessionStateGraph.transition.HandshakingToConnected(
+      handshaking,
+      listeners,
+      compactRouting,
+    );
+
+    return { session: reconnected, ...listeners };
+  }
+
+  test('re-encodes buffered compact messages for a peer without compact routing', async () => {
+    const { session } = await createCompactSessionConnected();
+    session.send(payloadToTransportMessage('first'));
+    session.send(payloadToTransportMessage('second'));
+    const originalIds = session.sendBuffer.map((m) => m.id);
+
+    const { session: reconnected, onMessageSendFailure } = await reconnect(
+      session,
+      false,
+    );
+    expect(reconnected.compactRouting).toBe(false);
+    expect(reconnected.sendBuffer.every((m) => m.compactRouting)).toBe(true);
+
+    const res = reconnected.sendBufferedMessages();
+    expect(res.ok).toBe(true);
+    expect(onMessageSendFailure).not.toHaveBeenCalled();
+
+    const sent = decodeSent(reconnected.conn);
+    expect(sent).toHaveLength(3);
+    expect(sent.map((m) => m.payload)).toEqual([
+      'first',
+      'second',
+      'while disconnected',
+    ]);
+    for (const [i, msg] of sent.entries()) {
+      expect(msg).toMatchObject({ seq: i, from: 'from', to: 'to' });
+    }
+    // identity is preserved so the peer still deduplicates retransmissions
+    expect(sent.slice(0, 2).map((m) => m.id)).toEqual(originalIds);
+
+    // and the buffer now holds the routed encoding, so it isn't redone
+    expect(reconnected.sendBuffer.every((m) => !m.compactRouting)).toBe(true);
+
+    // new messages are fully routed too
+    reconnected.send(payloadToTransportMessage('after'));
+    expect(decodeSent(reconnected.conn)[3]).toMatchObject({
+      from: 'from',
+      to: 'to',
+      payload: 'after',
+    });
+  });
+
+  test('replays fully routed buffered messages as-is to a compact peer', async () => {
+    const { session } = await createSessionConnected();
+    session.send(payloadToTransportMessage('first'));
+    const originalData = session.sendBuffer[0].data;
+
+    const { session: reconnected } = await reconnect(session, true);
+    expect(reconnected.sendBufferedMessages().ok).toBe(true);
+
+    const [first] = reconnected.conn.send.mock.calls as unknown as [
+      [Uint8Array],
+    ];
+    // sent byte-for-byte, not re-encoded
+    expect(first[0]).toBe(originalData);
+    // buffered while disconnected: the carried-over session was not compact
+    expect(decodeSent(reconnected.conn)[1]).toMatchObject({
+      from: 'from',
+      to: 'to',
+      payload: 'while disconnected',
+    });
+  });
+
+  test('rejects a handshake that omits from', () => {
+    const { session, onHandshake, onInvalidHandshake } =
+      createSessionWaitingForHandshake();
+    const { from: _from, ...unrouted } = handshakeRequestMessage({
+      from: 'client',
+      to: 'from',
+      sessionId: 'sess',
+      expectedSessionState: { nextExpectedSeq: 0, nextSentSeq: 0 },
+    });
+
+    session.conn.emitData(testingSessionOptions.codec.toBuffer(unrouted));
+
+    expect(onHandshake).not.toHaveBeenCalled();
+    expect(onInvalidHandshake).toHaveBeenCalledWith(
+      expect.stringContaining("missing 'from' or 'to'"),
+      'MALFORMED_HANDSHAKE',
+    );
+  });
+});

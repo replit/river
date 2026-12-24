@@ -11,6 +11,7 @@ import {
   OpaqueTransportMessage,
   TransportClientId,
   currentProtocolVersion,
+  CompactRoutingCapability,
   handshakeRequestMessage,
   rehandshakeResponseMessage,
 } from './message';
@@ -437,66 +438,72 @@ export abstract class ClientTransport<
     });
 
     const connectedSession =
-      ClientSessionStateGraph.transition.HandshakingToConnected(session, {
-        onConnectionErrored: (err) => {
-          // just log, when we error we also emit close
-          const errStr = coerceErrorString(err);
+      ClientSessionStateGraph.transition.HandshakingToConnected(
+        session,
+        {
+          onConnectionErrored: (err) => {
+            // just log, when we error we also emit close
+            const errStr = coerceErrorString(err);
 
-          if (
-            err instanceof Error &&
-            this.options.isFatalConnectionError(err)
-          ) {
-            this.log?.warn(
-              `connection to ${connectedSession.to} fatally errored: ${errStr}`,
+            if (
+              err instanceof Error &&
+              this.options.isFatalConnectionError(err)
+            ) {
+              this.log?.warn(
+                `connection to ${connectedSession.to} fatally errored: ${errStr}`,
+                connectedSession.loggingMetadata,
+              );
+
+              this.reconnectOnConnectionDrop = false;
+            } else {
+              this.log?.warn(
+                `connection to ${connectedSession.to} errored: ${errStr}`,
+                connectedSession.loggingMetadata,
+              );
+            }
+          },
+          onConnectionClosed: () => {
+            this.log?.info(
+              `connection to ${connectedSession.to} closed`,
               connectedSession.loggingMetadata,
             );
+            this.onConnClosed(connectedSession);
+          },
+          onMessage: (msg) => {
+            this.handleMsg(msg);
+          },
+          onRehandshake: (msg) => {
+            this.handleRehandshakeMessage(msg);
+          },
+          onInvalidMessage: (reason) => {
+            this.log?.error(`invalid message: ${reason}`, {
+              ...connectedSession.loggingMetadata,
+              transportMessage: msg,
+            });
 
-            this.reconnectOnConnectionDrop = false;
-          } else {
-            this.log?.warn(
-              `connection to ${connectedSession.to} errored: ${errStr}`,
-              connectedSession.loggingMetadata,
-            );
-          }
-        },
-        onConnectionClosed: () => {
-          this.log?.info(
-            `connection to ${connectedSession.to} closed`,
-            connectedSession.loggingMetadata,
-          );
-          this.onConnClosed(connectedSession);
-        },
-        onMessage: (msg) => {
-          this.handleMsg(msg);
-        },
-        onRehandshake: (msg) => {
-          this.handleRehandshakeMessage(msg);
-        },
-        onInvalidMessage: (reason) => {
-          this.log?.error(`invalid message: ${reason}`, {
-            ...connectedSession.loggingMetadata,
-            transportMessage: msg,
-          });
+            this.protocolError({
+              type: ProtocolError.InvalidMessage,
+              message: reason,
+            });
+            this.deleteSession(connectedSession, { unhealthy: true });
+          },
+          onMessageSendFailure: (msg, reason) => {
+            this.log?.error(`failed to send message: ${reason}`, {
+              ...connectedSession.loggingMetadata,
+              transportMessage: msg,
+            });
 
-          this.protocolError({
-            type: ProtocolError.InvalidMessage,
-            message: reason,
-          });
-          this.deleteSession(connectedSession, { unhealthy: true });
+            this.protocolError({
+              type: ProtocolError.MessageSendFailure,
+              message: reason,
+            });
+            this.deleteSession(connectedSession, { unhealthy: true });
+          },
         },
-        onMessageSendFailure: (msg, reason) => {
-          this.log?.error(`failed to send message: ${reason}`, {
-            ...connectedSession.loggingMetadata,
-            transportMessage: msg,
-          });
-
-          this.protocolError({
-            type: ProtocolError.MessageSendFailure,
-            message: reason,
-          });
-          this.deleteSession(connectedSession, { unhealthy: true });
-        },
-      });
+        // we always advertise compact routing, so it's on iff the server agreed
+        msg.payload.status.capabilities?.includes(CompactRoutingCapability) ??
+          false,
+      );
 
     const res = connectedSession.sendBufferedMessages();
     if (!res.ok) {

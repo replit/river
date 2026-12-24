@@ -5,6 +5,7 @@ import {
   PartialTransportMessage,
   ProtocolVersion,
   TransportClientId,
+  WireTransportMessage,
 } from '../message';
 import { Codec, CodecMessageAdapter } from '../../codec';
 import { generateId } from '../id';
@@ -196,6 +197,7 @@ export type InheritedProperties = Pick<
   | 'sendBufferDrainWaiter'
   | 'telemetry'
   | 'options'
+  | 'compactRouting'
 >;
 
 export type SessionId = string;
@@ -224,6 +226,11 @@ export interface IdentifiedSessionProps extends CommonSessionProps {
   streamSendBuffers?: Map<string, StreamSendBuffer>;
   telemetry: TelemetryInfo;
   protocolVersion: ProtocolVersion;
+  /**
+   * Whether the peer on the current connection negotiated
+   * {@link CompactRoutingCapability}. Defaults to false.
+   */
+  compactRouting?: boolean;
   listeners: IdentifiedSessionListeners;
 }
 
@@ -233,6 +240,14 @@ export abstract class IdentifiedSession extends CommonSession {
   readonly to: TransportClientId;
   readonly protocolVersion: ProtocolVersion;
   listeners: IdentifiedSessionListeners;
+
+  /**
+   * Whether outbound messages omit `from` and `to`. Negotiated on every
+   * handshake (see {@link CompactRoutingCapability}), so it can change across
+   * reconnects of the same session; buffered messages record how they were
+   * encoded and are re-encoded on replay if needed.
+   */
+  readonly compactRouting: boolean;
 
   /**
    * Index of the message we will send next (excluding handshake)
@@ -296,6 +311,7 @@ export abstract class IdentifiedSession extends CommonSession {
     this.protocolVersion = protocolVersion;
     this.seqSent = messagesSent;
     this.listeners = listeners;
+    this.compactRouting = props.compactRouting ?? false;
   }
 
   get loggingMetadata(): MessageMetadata {
@@ -317,14 +333,17 @@ export abstract class IdentifiedSession extends CommonSession {
   }
 
   encodeMsg(partialMsg: PartialTransportMessage): EncodeResult {
-    const msg = {
-      ...partialMsg,
-      id: generateId(),
-      to: this.to,
-      from: this.from,
-      seq: this.seq,
-      ack: this.ack,
-    };
+    const compactRouting = this.compactRouting;
+    const msg: WireTransportMessage = compactRouting
+      ? { ...partialMsg, id: generateId(), seq: this.seq, ack: this.ack }
+      : {
+          ...partialMsg,
+          id: generateId(),
+          to: this.to,
+          from: this.from,
+          seq: this.seq,
+          ack: this.ack,
+        };
 
     const encoded = this.codec.toBuffer(msg);
     if (!encoded.ok) {
@@ -347,6 +366,7 @@ export abstract class IdentifiedSession extends CommonSession {
         seq: msg.seq,
         msg: partialMsg,
         data: encoded.value,
+        compactRouting,
       },
     };
   }

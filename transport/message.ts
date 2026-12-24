@@ -42,8 +42,11 @@ export const enum ControlFlags {
 export const TransportMessageSchema = <T extends TSchema>(t: T) =>
   Type.Object({
     id: Type.String(),
-    from: Type.String(),
-    to: Type.String(),
+    // `from` and `to` may be omitted on the wire once both peers have
+    // negotiated the {@link CompactRoutingCapability} during the handshake,
+    // in which case the receiver fills them in from the session.
+    from: Type.Optional(Type.String()),
+    to: Type.Optional(Type.String()),
     seq: Type.Integer(),
     ack: Type.Integer(),
     serviceName: Type.Optional(Type.String()),
@@ -85,6 +88,21 @@ export function isAcceptedProtocolVersion(
   return acceptedProtocolVersions.includes(version);
 }
 
+/**
+ * Handshake capability: the peer may omit `from` and `to` on non-handshake
+ * messages, since the handshake already established both ends of the session.
+ * Advertised by the client in its handshake request and echoed by the server
+ * in its handshake response when it agrees. Peers that don't know about it
+ * ignore it and keep sending (and receiving) fully routed messages.
+ */
+export const CompactRoutingCapability = 'compactRouting';
+
+/**
+ * Optional capabilities negotiated during the handshake. Unknown entries are
+ * ignored so new capabilities can be added without a protocol version bump.
+ */
+const HandshakeCapabilitiesSchema = Type.Optional(Type.Array(Type.String()));
+
 export const ControlMessageHandshakeRequestSchema = Type.Object({
   type: Type.Literal('HANDSHAKE_REQ'),
   protocolVersion: Type.String(),
@@ -101,6 +119,7 @@ export const ControlMessageHandshakeRequestSchema = Type.Object({
   }),
 
   metadata: Type.Optional(Type.Unknown()),
+  capabilities: HandshakeCapabilitiesSchema,
 });
 
 export const HandshakeErrorRetriableResponseCodes = Type.Union([
@@ -168,6 +187,7 @@ const handshakeResponseSchema = <Code extends TSchema>(code: Code) =>
       Type.Object({
         ok: Type.Literal(true),
         sessionId: Type.String(),
+        capabilities: HandshakeCapabilitiesSchema,
       }),
       Type.Object({
         ok: Type.Literal(false),
@@ -267,6 +287,27 @@ export interface TransportMessage<Payload = unknown> {
   payload: Payload;
 }
 
+/**
+ * A transport message as it may appear on the wire: `from` and `to` are absent
+ * when the sender negotiated {@link CompactRoutingCapability}. Sessions
+ * normalize these into a {@link TransportMessage} before dispatching them.
+ */
+export type WireTransportMessage<Payload = unknown> = Omit<
+  TransportMessage<Payload>,
+  'from' | 'to'
+> &
+  Partial<Pick<TransportMessage<Payload>, 'from' | 'to'>>;
+
+/**
+ * Whether a wire message carries both routing fields. Handshake messages must,
+ * since they are what establishes the session's peers in the first place.
+ */
+export function isFullyRoutedMessage<Payload>(
+  msg: WireTransportMessage<Payload>,
+): msg is TransportMessage<Payload> {
+  return typeof msg.from === 'string' && typeof msg.to === 'string';
+}
+
 export type PartialTransportMessage<Payload = unknown> = Omit<
   TransportMessage<Payload>,
   'id' | 'from' | 'to' | 'seq' | 'ack'
@@ -279,6 +320,7 @@ export function handshakeRequestMessage({
   expectedSessionState,
   metadata,
   tracing,
+  capabilities = [CompactRoutingCapability],
 }: {
   from: TransportClientId;
   to: TransportClientId;
@@ -288,6 +330,7 @@ export function handshakeRequestMessage({
   >['expectedSessionState'];
   metadata?: unknown;
   tracing?: PropagationContext;
+  capabilities?: Array<string>;
 }): TransportMessage<Static<typeof ControlMessageHandshakeRequestSchema>> {
   return {
     id: generateId(),
@@ -304,6 +347,7 @@ export function handshakeRequestMessage({
       sessionId,
       expectedSessionState,
       metadata,
+      capabilities,
     } satisfies Static<typeof ControlMessageHandshakeRequestSchema>,
   };
 }
@@ -326,7 +370,7 @@ export function handshakeResponseMessage<
   // the code may be a custom rejection code, which is only
   // known to peers that registered it in their handshake options
   status:
-    | { ok: true; sessionId: string }
+    | { ok: true; sessionId: string; capabilities?: Array<string> }
     | {
         ok: false;
         reason: string;
@@ -411,6 +455,12 @@ export interface EncodedTransportMessage {
   seq: number;
   msg: PartialTransportMessage;
   data: Uint8Array;
+  /**
+   * Whether `data` was encoded without `from` and `to`. A buffered compact
+   * message must be re-encoded with routing before being replayed over a
+   * connection that did not negotiate {@link CompactRoutingCapability}.
+   */
+  compactRouting: boolean;
 }
 
 /**

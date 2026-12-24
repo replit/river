@@ -11,6 +11,7 @@ import {
   OpaqueTransportMessage,
   acceptedProtocolVersions,
   TransportClientId,
+  CompactRoutingCapability,
   handshakeResponseMessage,
   currentProtocolVersion,
   isAcceptedProtocolVersion,
@@ -701,12 +702,17 @@ export abstract class ServerTransport<
       },
     );
 
+    // the client may omit `from`/`to` once we've agreed to compact routing.
+    // negotiated per connection: a reconnecting client may be a different build
+    const compactRouting =
+      msg.payload.capabilities?.includes(CompactRoutingCapability) ?? false;
     const responseMsg = handshakeResponseMessage({
       from: this.clientId,
       to: msg.from,
       status: {
         ok: true,
         sessionId,
+        ...(compactRouting && { capabilities: [CompactRoutingCapability] }),
       },
     });
 
@@ -790,6 +796,7 @@ export abstract class ServerTransport<
           },
         },
         gotVersion,
+        compactRouting,
       );
 
     const bufferSendRes = connectedSession.sendBufferedMessages();

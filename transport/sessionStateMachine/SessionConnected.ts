@@ -149,6 +149,20 @@ export class SessionConnected<
       for (const msg of this.sendBuffer) {
         this.assertSendOrdering(msg);
 
+        // a message buffered while a previous connection had negotiated compact
+        // routing can't be replayed as-is to a peer that expects `from`/`to`
+        if (msg.compactRouting && !this.compactRouting) {
+          const rerouted = this.addRouting(msg);
+          if (!rerouted.ok) {
+            this.listeners.onMessageSendFailure(
+              { ...msg.msg, seq: msg.seq },
+              rerouted.reason,
+            );
+
+            return rerouted;
+          }
+        }
+
         const sent = this.conn.send(msg.data);
         if (!sent) {
           const reason = 'failed to send buffered message';
@@ -163,6 +177,37 @@ export class SessionConnected<
         this.seqSent = msg.seq;
       }
     }
+
+    return { ok: true, value: undefined };
+  }
+
+  /**
+   * Re-encodes a buffered compact message in place so it carries `from` and
+   * `to`. Its id, seq and ack are preserved so the peer still deduplicates it.
+   */
+  private addRouting(msg: EncodedTransportMessage): SendBufferResult {
+    const decoded = this.codec.fromBuffer(msg.data);
+    if (!decoded.ok) {
+      return {
+        ok: false,
+        reason: `failed to decode buffered message: ${decoded.reason}`,
+      };
+    }
+
+    const encoded = this.codec.toBuffer({
+      ...decoded.value,
+      from: this.from,
+      to: this.to,
+    });
+    if (!encoded.ok) {
+      return {
+        ok: false,
+        reason: `failed to re-encode buffered message: ${encoded.reason}`,
+      };
+    }
+
+    msg.data = encoded.value;
+    msg.compactRouting = false;
 
     return { ok: true, value: undefined };
   }
@@ -340,16 +385,23 @@ export class SessionConnected<
       return;
     }
 
-    const parsedMsg = parsedMsgRes.value;
+    const wireMsg = parsedMsgRes.value;
 
     // messages must originate from this session's peer
-    if (parsedMsg.from !== this.to) {
+    if (wireMsg.from !== undefined && wireMsg.from !== this.to) {
       this.listeners.onInvalidMessage(
-        `received message with 'from' (${parsedMsg.from}) that does not match the session peer (${this.to})`,
+        `received message with 'from' (${wireMsg.from}) that does not match the session peer (${this.to})`,
       );
 
       return;
     }
+
+    // a peer that negotiated compact routing omits `from`/`to`: the handshake
+    // already pinned both ends of this session, so fill them in from it
+    // (in place, to avoid an extra allocation on the hot receive path)
+    wireMsg.from ??= this.to;
+    wireMsg.to ??= this.from;
+    const parsedMsg = wireMsg as OpaqueTransportMessage;
 
     // check message ordering here
     if (parsedMsg.seq !== this.ack) {

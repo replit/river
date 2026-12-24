@@ -1,6 +1,8 @@
 import { TransportMessage } from '.';
 import {
+  CompactRoutingCapability,
   ControlFlags,
+  ControlMessageHandshakeRequestSchema,
   ControlMessageHandshakeResponseSchema,
   ControlMessageHandshakeResponseSchemaWithCodes,
   handshakeRequestMessage,
@@ -77,8 +79,34 @@ describe('message helpers', () => {
       to: 'b',
       payload: {
         sessionId: 'sess',
+        capabilities: [CompactRoutingCapability],
       },
     });
+    expect(Value.Check(ControlMessageHandshakeRequestSchema, m.payload)).toBe(
+      true,
+    );
+  });
+
+  test('handshake schemas tolerate missing and unknown capabilities', () => {
+    const base = {
+      type: 'HANDSHAKE_REQ',
+      protocolVersion: 'v2.0',
+      sessionId: 'sess',
+      expectedSessionState: { nextExpectedSeq: 0, nextSentSeq: 0 },
+    };
+    expect(Value.Check(ControlMessageHandshakeRequestSchema, base)).toBe(true);
+    expect(
+      Value.Check(ControlMessageHandshakeRequestSchema, {
+        ...base,
+        capabilities: ['somethingFromTheFuture'],
+      }),
+    ).toBe(true);
+    expect(
+      Value.Check(ControlMessageHandshakeResponseSchema, {
+        type: 'HANDSHAKE_RESP',
+        status: { ok: true, sessionId: 'sess' },
+      }),
+    ).toBe(true);
   });
 
   test('handshakeResponseMessage', () => {
